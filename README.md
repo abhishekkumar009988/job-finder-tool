@@ -1,87 +1,57 @@
-# job-finder-tool
+# Job Finder · Python job feed and application tools
 
-Python automation for **Internshala-only fresh job posts to Telegram** plus a
-**broad-discovery, SMTP-verified HR/recruiter application mailer**.
+This project collects early-career job listings, filters them by relevance and freshness, and remembers which listings it has already delivered. The default Telegram feed uses two Internshala collectors. A separate application workflow handles contact discovery and email previews.
 
-No credentials, personal profile data, contact lists, logs, browser sessions or
-resume PDFs are included in this repository.
+## Start with the offline tests
 
-## What it does
-
-1. **Telegram job feed (`agents.py` / `jobfeed.py`)**
-   - Sources are strictly limited to `Internshala` and `Internshala (fresh)`.
-   - Filters for fresher/junior, India-based, resume-relevant roles; removes stale
-     and duplicate postings using a local state file in `DATA_DIR`.
-   - Posts new jobs to a Telegram bot chat via `TELEGRAM_BOT_TOKEN` /
-     `TELEGRAM_CHAT_ID`.
-   - Optionally attaches a tailored PDF when `RESUME_TEMPLATE_PROJECT` points to
-     an external `build_resume.py` template project.
-
-2. **HR mail pipeline (`daily_mail_run.py` / `auto_mailer.py`)**
-   - Broad discovery from Internshala company pages and public web search for
-     HR / recruiting / talent / careers role mailboxes — never guessed addresses.
-   - Every discovered address is checked with an SMTP `RCPT TO` probe against
-     your configured mail account; only accepted addresses are promoted to the
-     send pool.
-   - Deduplicates by `(company, email)` and by company; caps **200 successful
-     sends per calendar day** counted from an append-only local log.
-   - Attaches `RESUME_PDF_PATH` and builds the body from `PROFILE_PATH`.
-   - **Dry-run by default** (`MAIL_DRY_RUN=true`); automated daily sending is off
-     unless explicitly enabled.
-
-## Setup
-
-Requires Python 3.10+ (tested on 3.13).
+Use Python 3.10 or newer. From the repository root, create a virtual environment and install [the dependencies](requirements.txt).
 
 ```bash
 python -m venv .venv
-# Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env    # Windows: copy .env.example .env
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
 ```
 
-Edit `.env` with your Telegram bot token/chat ID, SMTP app password, local
-profile JSON path, and resume PDF path.
+On Windows PowerShell use `.\.venv\Scripts\Activate.ps1` to activate the environment. The [six quota tests](tests/test_quota.py) use a temporary state file, a controlled clock and mocked delivery. No account credentials are needed. These tests neither fetch listings nor send messages.
 
-### Run one Telegram cycle
+## Follow a listing
 
-```bash
-python agents.py 20
+```mermaid
+flowchart TD
+    A[Read local counters] --> B{Quota available?}
+    B -->|No| C[Stop this cycle]
+    B -->|Yes| D[Collect listings in parallel]
+    D --> E[Check age, location, role and duplicates]
+    E --> F[Send selected jobs to Telegram]
+    F -->|Success| G[Record the URL and update counters]
+    F -->|Failure| H[Leave the delivery quota unchanged]
 ```
 
-### Run continuous scheduler (with optional watchdog)
+- [Collectors and filters](jobfeed.py) parse posting dates and deadlines, reject closed roles and check undated listings where needed. Source page changes can affect extraction.
+- [The orchestrator](agents.py) collects results with a thread pool. It merges jobs by normalized title and company prefixes within a run and checks previously delivered URLs across runs. Distinct postings with similar titles can still collide.
+- [Configuration](config.py) separates Telegram limits from email limits. The hourly Telegram allowance is the daily allowance divided by 24, rounded up. The daily cap still applies.
 
-```bash
-python jobfeed_scheduler.py
-# in a second terminal:
-python jobfeed_watchdog.py
-```
+### Example with two delivery slots per hour
 
-### Mail discovery + verification (safe, no sending)
+With `TELEGRAM_DAILY_CAP=48`, a successful second delivery fills the hour. Further runs that hour skip collection without losing the state file. A new hour resets the hourly counter, and a new local day resets both counters. A failed delivery consumes no slot. These are the cases the offline tests exercise.
 
-```bash
-python daily_mail_run.py --no-verify     # discovery only
-python daily_mail_run.py                # discovery + SMTP verification + dry-run
-```
+## Optional live integrations
 
-### Send verified mails (explicit opt-in)
+Copy `.env.example` to a private `.env` and review [the security notes](SECURITY.md) before adding credentials. Use only authorized sources and accounts.
 
-Set `MAIL_DRY_RUN=false` in `.env`, then:
+| Mode | What happens |
+| --- | --- |
+| Telegram cycle | With `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` configured, `python agents.py 20` requests a batch of up to 20 listings. The available quota and cycle pacing can lower the count. This can send real messages. |
+| Scheduled feed | [The scheduler](jobfeed_scheduler.py) runs repeated cycles. The optional [watchdog](jobfeed_watchdog.py) can restart the scheduler. Use a single scheduler for each state directory. |
+| Email preview | `python auto_mailer.py dry` builds a preview from local inputs. Keep `MAIL_DRY_RUN=true` and `MAIL_AUTOMATION_ENABLED=false` while testing. These email settings do not disable Telegram. |
+| Contact discovery | [The daily workflow](daily_mail_run.py) may contact external sources and SMTP servers even in preview mode. An accepted SMTP recipient does not prove delivery or establish that a role is open. |
 
-```bash
-python auto_mailer.py dry                # preview only
-python auto_mailer.py send "Software Engineer / Python / AI-ML (Fresher)" 30
-```
+The Telegram feed and [email tool](auto_mailer.py) have independent delivery controls. Live email requires an explicit sending action and disabled dry-run protection. Review the intended recipients and attachments before enabling delivery.
 
-## Runtime state
+## Local files and limitations
 
-All volatile state (seen jobs, send log, verified/contact pools, caches, logs,
-tailored resumes) is written to `DATA_DIR` (default `%LOCALAPPDATA%\JobFeed` on
-Windows, `$HOME/.jobfeed` elsewhere). It is intentionally outside the repo so
-personal data is never committed and OneDrive sync cannot lock state files.
-
-## Safety notes
-
-- See [SECURITY.md](SECURITY.md) before publishing or sharing credentials.
-- If you ever committed a Telegram token, SMTP app password, session cookie or
-  personal contact list, **rotate/revoke it immediately** and clean git history.
+- Keep `DATA_DIR` outside the repository. It stores seen URLs, delivery counters, queues, logs, contact pools and caches. The defaults are `%LOCALAPPDATA%\JobFeed` on Windows and `~/.jobfeed` elsewhere.
+- Keep `PROFILE_PATH` and `RESUME_PDF_PATH` private. PDF tailoring also depends on a separate template project and the feed's resume attachment setting.
+- The JSON state is local to one installation. It does not coordinate multiple independent schedulers or guarantee exactly-once delivery.
+- Treat a listing as a lead. Check eligibility, deadlines and the employer's application page before applying.
