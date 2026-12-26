@@ -389,7 +389,9 @@ def main():
     limit = int(sys.argv[1]) if len(sys.argv) > 1 else 8
     state = J.load_json(J.STATE, {"seen": [], "count": 0})
     seen = set(state.get("seen", []))
-    today = datetime.now().strftime("%Y-%m-%d")
+    # Use a single clock reading so both counters roll over together at midnight.
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
     if state.get("day") != today:
         state["day"] = today
         state["sent_today"] = 0
@@ -400,13 +402,12 @@ def main():
     # hourly share of the daily cap across the cycles left in this hour.
     CYCLE_MIN = 1        # scheduler fires every 1 min; keep in sync
     HOURLY_CAP = max(1, -(-J.DAILY_CAP // 24))
-    hour_key = datetime.now().strftime("%Y-%m-%d-%H")
+    hour_key = now.strftime("%Y-%m-%d-%H")
     if state.get("hour_key") != hour_key:
         state["hour_key"] = hour_key
         state["hour_sent"] = 0
     hour_sent = state.get("hour_sent", 0)
     hour_left = HOURLY_CAP - hour_sent
-    now = datetime.now()
     secs_left = (60 - now.minute) * 60 - now.second
     cycles_left = max(1, secs_left // (CYCLE_MIN * 60) + 1)
     smooth = max(1, -(-hour_left // cycles_left))
@@ -419,8 +420,7 @@ def main():
         return
     if limit <= 0:
         J.log(f"hourly quota done ({hour_sent}/{HOURLY_CAP} this hour). waiting.")
-        state["hour_key"] = hour_key
-        J.dump_json(J.STATE, state)
+        J.save_json(J.STATE, state)
         return
     J.log(f"daily {sent_today}/{J.DAILY_CAP} | this hour {hour_sent}/{HOURLY_CAP} | batch {limit}")
 
